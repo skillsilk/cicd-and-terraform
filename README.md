@@ -1,4 +1,4 @@
-# CI/CD & Terraform Infrastructure (`skill-silk/cicd-and-terraform`)
+# CI/CD & Terraform Infrastructure (`skillsilk/cicd-and-terraform`)
 
 > **Visibility:** Public Skill Silk package (`"visibility": "public"`) · License: MIT
 
@@ -23,11 +23,11 @@ Path-filtered GitHub Actions CI/CD, last-successful-deploy SHA diffing, Terrafor
 Install directly from Skill Silk:
 
 ```bash
-silk add skill-silk/cicd-and-terraform
+silk add skillsilk/cicd-and-terraform
 ```
 
 ## Publishing / Syncing
 
-1. Push this repository to a **public** GitHub repository at `https://github.com/skill-silk/cicd-and-terraform`.
+1. Push this repository to a **public** GitHub repository at `https://github.com/skillsilk/cicd-and-terraform`.
 2. In your Skill Silk dashboard, link the repository with `skillPath: "."`.
 3. Trigger **Sync Now** or push/release to publish immutable public archives.
