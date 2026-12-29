@@ -49,5 +49,22 @@
     "agents": {
       "supported": true
     }
+  },
+  "triggers": {
+    "globs": [
+      ".github/workflows/*.yml",
+      ".github/workflows/*.yaml",
+      ".github/dependabot.yml",
+      "**/*.tf",
+      "**/deploy-iam-policy*.json"
+    ],
+    "keywords": [
+      "github actions",
+      "terraform",
+      "deploy",
+      "ci/cd",
+      "cloudfront",
+      "cognito"
+    ]
   }
 }

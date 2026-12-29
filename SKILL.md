@@ -31,7 +31,7 @@ description: >-
 1. **CloudFront Free-Plan Drift Protection**:
    Always include `lifecycle { ignore_changes = [web_acl_id, price_class] }` on `aws_cloudfront_distribution` so AWS-attached Free-plan WAF ACLs never cause `InvalidArgument` failures on update.
 2. **Cognito Schema Immutability, Essentials Tier & 2FA Provisioning**:
-   Use `templates/terraform/cognito.tf` for every service needing auth (`user_pool_tier = "ESSENTIALS"`, `mfa_configuration = "ON"` for admins and `"OPTIONAL"`/`"ON"` for users, TOTP enabled by default plus opt-in SES Email OTP with channel-separated `account_recovery_setting` and opt-in SNS SMS OTP with `ExternalId`), and always include `lifecycle { ignore_changes = [schema] }` and `string_attribute_constraints` on `aws_cognito_user_pool` because Cognito rejects in-place schema modifications.
+   Use `assets/terraform/cognito.tf` for every service needing auth (`user_pool_tier = "ESSENTIALS"`, `mfa_configuration = "ON"` for admins and `"OPTIONAL"`/`"ON"` for users, TOTP enabled by default plus opt-in SES Email OTP with channel-separated `account_recovery_setting` and opt-in SNS SMS OTP with `ExternalId`), and always include `lifecycle { ignore_changes = [schema] }` and `string_attribute_constraints` on `aws_cognito_user_pool` because Cognito rejects in-place schema modifications.
 3. **Lambda Function URL Dual Permissions**:
    When using `authorization_type = "NONE"`, attach **both** `lambda:InvokeFunctionUrl` (`function_url_auth_type = "NONE"`) AND `lambda:InvokeFunction` (`principal = "*"`) to prevent `403 Forbidden` responses.
 4. **Non-Obvious Admin Path Provisioning**:
