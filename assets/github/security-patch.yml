@@ -1,0 +1,51 @@
+name: Weekly Security Patch & Vulnerability Sweep
+
+on:
+  schedule:
+    # Weekly Monday at 04:00 UTC (~85% fewer Actions minutes vs daily while keeping deps patched)
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "22"
+
+jobs:
+  security-audit:
+    name: Dependency & Vulnerability Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Audit npm Packages (if lockfile exists)
+        run: |
+          set -euo pipefail
+          for dir in . backend frontend sdk; do
+            if [ -f "${dir}/package-lock.json" ]; then
+              echo "::group::npm audit (${dir})"
+              (cd "${dir}" && npm audit --audit-level=low)
+              echo "::endgroup::"
+            fi
+          done
+
+      - name: Check Go Runner Vulnerabilities (if runner/go.mod exists)
+        run: |
+          set -euo pipefail
+          if [ -f runner/go.mod ]; then
+            echo "::group::govulncheck (runner)"
+            (cd runner && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
+            echo "::endgroup::"
+          fi

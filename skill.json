@@ -1,0 +1,53 @@
+{
+  "$schema": "https://skillsilk.com/schemas/v1/skill.schema.json",
+  "schemaVersion": "1",
+  "name": "willitscale/cicd-and-terraform",
+  "version": "1.0.0",
+  "title": "CI/CD & Terraform Infrastructure",
+  "visibility": "private",
+  "description": "Path-filtered GitHub Actions CI/CD, last-successful-deploy SHA diffing, Terraform remote state auto-bootstrapping, provider binary caching, parallel Lambda updates, CloudFront OAC + Free-plan drift protection, Cognito schema ignore_changes, weekly zero-CVE sweeps, and grouped Dependabot config. Use when editing .github/workflows/ or infra/terraform.",
+  "license": "UNLICENSED",
+  "repository": "https://github.com/willitscale/cicd-and-terraform",
+  "keywords": [
+    "github-actions",
+    "terraform",
+    "aws",
+    "deploy",
+    "ci",
+    "dependabot"
+  ],
+  "categories": [
+    "cicd",
+    "infrastructure",
+    "terraform"
+  ],
+  "entrypoint": "SKILL.md",
+  "files": [
+    "SKILL.md",
+    "references",
+    "assets"
+  ],
+  "agents": {
+    "claude": {
+      "supported": true
+    },
+    "gemini": {
+      "supported": true
+    },
+    "chatgpt": {
+      "supported": true
+    },
+    "cursor": {
+      "supported": true
+    },
+    "copilot": {
+      "supported": true
+    },
+    "windsurf": {
+      "supported": true
+    },
+    "agents": {
+      "supported": true
+    }
+  }
+}

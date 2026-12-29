@@ -1,0 +1,200 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      components:
+        description: "Components to deploy: 'all' or comma-separated subset (backend,frontend,infra)"
+        required: false
+        default: "all"
+        type: string
+
+# Never cancel a live Terraform apply mid-flight
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  SERVICE_PREFIX: "<service-prefix>" # Replace with service slug (e.g. my-service)
+  TF_DIR: "infra"                    # Change to 'terraform' if applicable
+  NODE_VERSION: "22"
+  TERRAFORM_VERSION: "1.9.8"
+  TF_IN_AUTOMATION: "true"
+  TF_PLUGIN_CACHE_DIR: /tmp/terraform-plugin-cache
+
+jobs:
+  changes:
+    name: Detect Deployable Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      infra: ${{ steps.filter.outputs.infra }}
+      deploy_needed: ${{ steps.filter.outputs.deploy_needed }}
+    steps:
+      - name: Checkout Repository (for diff)
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine Components to Deploy
+        id: filter
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BACKEND=false
+          FRONTEND=false
+          INFRA=false
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW=$(echo "${{ github.event.inputs.components }}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+            if [ -z "${RAW}" ] || [ "${RAW}" = "all" ]; then
+              BACKEND=true; FRONTEND=true; INFRA=true
+            else
+              IFS=',' read -ra ITEMS <<< "${RAW}"
+              for item in "${ITEMS[@]}"; do
+                case "${item}" in
+                  backend)  BACKEND=true ;;
+                  frontend) FRONTEND=true ;;
+                  infra)    INFRA=true ;;
+                  *) echo "::error::Unknown component '${item}'"; exit 1 ;;
+                esac
+              done
+            fi
+          else
+            # Diff against last successful push deploy so changes from a failed deploy are never skipped
+            LAST_SUCCESS_SHA=$(curl -fsSL \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml/runs?branch=${GITHUB_REF_NAME}&event=push&status=success&per_page=1" \
+              | jq -r '.workflow_runs[0].head_sha // empty' 2>/dev/null || echo "")
+
+            BASE_SHA="${LAST_SUCCESS_SHA:-${{ github.event.before }}}"
+            if [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null && git merge-base --is-ancestor "${BASE_SHA}" "${{ github.sha }}" 2>/dev/null; then
+              CHANGED=$(git diff --name-only "${BASE_SHA}" "${{ github.sha }}")
+              if echo "${CHANGED}" | grep -qE '^\.github/workflows/deploy\.yml$'; then
+                BACKEND=true; FRONTEND=true; INFRA=true
+              else
+                if echo "${CHANGED}" | grep -E '^(backend|mcp)/' | grep -qvE '^(backend|mcp)/(tests/|.*\.md$)'; then BACKEND=true; fi
+                if echo "${CHANGED}" | grep -E '^(frontend|web|public|admin)/' | grep -qvE '(\.env\.example$|.*\.md$)'; then FRONTEND=true; fi
+                if echo "${CHANGED}" | grep -qE "^${TF_DIR}/.*\.tf$"; then INFRA=true; fi
+              fi
+            else
+              BACKEND=true; FRONTEND=true; INFRA=true
+            fi
+          fi
+
+          DEPLOY_NEEDED=$([ "${BACKEND}" = "true" ] || [ "${FRONTEND}" = "true" ] || [ "${INFRA}" = "true" ] && echo true || echo false)
+          {
+            echo "backend=${BACKEND}"
+            echo "frontend=${FRONTEND}"
+            echo "infra=${INFRA}"
+            echo "deploy_needed=${DEPLOY_NEEDED}"
+          } >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Build & Deploy
+    needs: changes
+    if: needs.changes.outputs.deploy_needed == 'true'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION || 'eu-west-2' }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: hashicorp/setup-terraform@v3
+        if: needs.changes.outputs.infra == 'true' || needs.changes.outputs.backend == 'true'
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Cache Terraform Provider Binaries
+        if: needs.changes.outputs.infra == 'true' || needs.changes.outputs.backend == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tf-plugins-${{ runner.os }}-${{ env.TERRAFORM_VERSION }}-${{ hashFiles('infra/versions.tf', 'terraform/versions.tf') }}
+          restore-keys: |
+            tf-plugins-${{ runner.os }}-${{ env.TERRAFORM_VERSION }}-
+
+      - name: Pre-Flight Verification
+        run: |
+          if [ -f scripts/check-syntax.mjs ]; then node scripts/check-syntax.mjs; fi
+          if [ -f package.json ]; then npm test; fi
+
+      - name: Bootstrap Remote State & Apply Terraform
+        if: needs.changes.outputs.infra == 'true' || needs.changes.outputs.backend == 'true'
+        env:
+          TF_VAR_aws_region: ${{ vars.AWS_REGION || 'eu-west-2' }}
+        run: |
+          set -euo pipefail
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          REGION="${{ vars.AWS_REGION || 'eu-west-2' }}"
+          STATE_BUCKET="${SERVICE_PREFIX}-tfstate-${ACCOUNT_ID}"
+
+          if ! aws s3api head-bucket --bucket "${STATE_BUCKET}" 2>/dev/null; then
+            aws s3api create-bucket --bucket "${STATE_BUCKET}" --region "${REGION}" \
+              $([ "${REGION}" != "us-east-1" ] && echo "--create-bucket-configuration LocationConstraint=${REGION}")
+            aws s3api put-public-access-block --bucket "${STATE_BUCKET}" \
+              --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+            aws s3api put-bucket-versioning --bucket "${STATE_BUCKET}" --versioning-configuration Status=Enabled
+          fi
+
+          mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+          cd "${TF_DIR}"
+          terraform init -input=false \
+            -backend-config="bucket=${STATE_BUCKET}" \
+            -backend-config="key=${SERVICE_PREFIX}/terraform.tfstate" \
+            -backend-config="region=${REGION}"
+          terraform apply -auto-approve -input=false -parallelism=25
+
+      - name: Sync Frontend & Invalidate CloudFront
+        if: needs.changes.outputs.frontend == 'true' || needs.changes.outputs.infra == 'true'
+        run: |
+          set -euo pipefail
+          # Customize bucket/distribution lookup & sync directory for your service layout
+          BUCKET=$(terraform -chdir="${TF_DIR}" output -raw site_bucket_name 2>/dev/null || true)
+          DIST_ID=$(terraform -chdir="${TF_DIR}" output -raw cloudfront_distribution_id 2>/dev/null || true)
+          SITE_DIR=""
+          for candidate in frontend/dist frontend/build frontend web/dist web public; do
+            if [ -d "${candidate}" ]; then
+              SITE_DIR="${candidate}"
+              break
+            fi
+          done
+          if [ -n "${BUCKET}" ] && [ -n "${SITE_DIR}" ]; then
+            aws s3 sync "${SITE_DIR}/" "s3://${BUCKET}/site" --delete
+            # Serve LLM discovery files as UTF-8 Markdown per Standard 09 (aws s3 sync defaults .txt to text/plain)
+            for llm_file in llms.txt llms-full.txt; do
+              if [ -f "${SITE_DIR}/${llm_file}" ]; then
+                aws s3 cp "${SITE_DIR}/${llm_file}" "s3://${BUCKET}/site/${llm_file}" \
+                  --content-type "text/markdown; charset=utf-8"
+              fi
+            done
+          fi
+          if [ -n "${DIST_ID}" ]; then
+            INV_ID=$(aws cloudfront create-invalidation --distribution-id "${DIST_ID}" --paths "/*" --query 'Invalidation.Id' --output text)
+            aws cloudfront wait invalidation-completed --distribution-id "${DIST_ID}" --id "${INV_ID}"
+          fi

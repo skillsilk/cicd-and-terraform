@@ -1,0 +1,132 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CallerIdentity",
+      "Effect": "Allow",
+      "Action": [
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ScopedServiceS3Buckets",
+      "Effect": "Allow",
+      "Action": [
+        "s3:*"
+      ],
+      "Resource": [
+        "arn:aws:s3:::<SERVICE_PREFIX>-*",
+        "arn:aws:s3:::<SERVICE_PREFIX>-*/*"
+      ]
+    },
+    {
+      "Sid": "S3ListAllMyBuckets",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListAllMyBuckets"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ScopedLambdaExecutionRoles",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateRole",
+        "iam:DeleteRole",
+        "iam:GetRole",
+        "iam:UpdateRole",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:TagRole",
+        "iam:UntagRole",
+        "iam:PutRolePolicy",
+        "iam:GetRolePolicy",
+        "iam:DeleteRolePolicy",
+        "iam:AttachRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:ListRolePolicies",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListInstanceProfilesForRole"
+      ],
+      "Resource": "arn:aws:iam::*:role/<SERVICE_PREFIX>-*"
+    },
+    {
+      "Sid": "ScopedServicePassRole",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::*:role/<SERVICE_PREFIX>-*",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": [
+            "lambda.amazonaws.com",
+            "cognito-idp.amazonaws.com"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ScopedLambdaFunctions",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:*"
+      ],
+      "Resource": [
+        "arn:aws:lambda:*:*:function:<SERVICE_PREFIX>-*",
+        "arn:aws:lambda:*:*:function:<SERVICE_PREFIX>-*:*"
+      ]
+    },
+    {
+      "Sid": "ScopedDynamoDbTables",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:*"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:*:*:table/<SERVICE_PREFIX>-*",
+        "arn:aws:dynamodb:*:*:table/<SERVICE_PREFIX>-*/index/*"
+      ]
+    },
+    {
+      "Sid": "ScopedSqsQueues",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:*"
+      ],
+      "Resource": "arn:aws:sqs:*:*:<SERVICE_PREFIX>-*"
+    },
+    {
+      "Sid": "ScopedEventBridgeRules",
+      "Effect": "Allow",
+      "Action": [
+        "events:*"
+      ],
+      "Resource": "arn:aws:events:*:*:rule/<SERVICE_PREFIX>-*"
+    },
+    {
+      "Sid": "ScopedCloudWatchLogGroups",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:DeleteLogGroup",
+        "logs:DescribeLogGroups",
+        "logs:PutRetentionPolicy",
+        "logs:TagResource",
+        "logs:UntagResource",
+        "logs:ListTagsForResource"
+      ],
+      "Resource": "arn:aws:logs:*:*:log-group:/aws/lambda/<SERVICE_PREFIX>-*"
+    },
+    {
+      "Sid": "EdgeIdentityAndDnsServices",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:*",
+        "cognito-idp:*",
+        "cloudfront:*",
+        "route53:*",
+        "acm:*"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

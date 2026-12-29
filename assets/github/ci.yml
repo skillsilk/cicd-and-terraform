@@ -1,0 +1,211 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "22"
+  TERRAFORM_VERSION: "1.9.8"
+  TF_IN_AUTOMATION: "true"
+  TF_PLUGIN_CACHE_DIR: /tmp/terraform-plugin-cache
+
+jobs:
+  changes:
+    name: Detect Changed Components
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      infra: ${{ steps.filter.outputs.infra }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine Affected Components
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUN_ALL=false
+          CHANGED=""
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+            if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              CHANGED=$(git diff --name-only "${BASE_SHA}...HEAD")
+            else
+              RUN_ALL=true
+            fi
+          else
+            BEFORE_SHA="${{ github.event.before }}"
+            if [ -n "${BEFORE_SHA}" ] && [ "${BEFORE_SHA}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              CHANGED=$(git diff --name-only "${BEFORE_SHA}" "${{ github.sha }}")
+            else
+              RUN_ALL=true
+            fi
+          fi
+
+          if echo "${CHANGED}" | grep -qE '^\.github/workflows/ci\.yml$'; then
+            RUN_ALL=true
+          fi
+
+          if [ "${RUN_ALL}" = "true" ]; then
+            BACKEND=true
+            FRONTEND=true
+            INFRA=true
+          else
+            BACKEND=$(echo "${CHANGED}" | grep -qE '^(backend|mcp|scripts|tests)/' && echo true || echo false)
+            FRONTEND=$(echo "${CHANGED}" | grep -qE '^(frontend|web|public|admin)/' && echo true || echo false)
+            INFRA=$(echo "${CHANGED}" | grep -qE '^(infra|terraform)/.*\.tf$' && echo true || echo false)
+          fi
+
+          {
+            echo "backend=${BACKEND}"
+            echo "frontend=${FRONTEND}"
+            echo "infra=${INFRA}"
+          } >> "$GITHUB_OUTPUT"
+
+  backend-tests:
+    name: Backend Syntax & Unit Tests (Node 22)
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Run Syntax & Tests
+        run: |
+          if [ -f package-lock.json ]; then npm ci --prefer-offline --no-audit --no-fund; fi
+          if [ -f scripts/check-syntax.mjs ]; then node scripts/check-syntax.mjs; fi
+          npm test
+
+  frontend-checks:
+    name: Frontend Validation
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Validate Frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f frontend/package.json ]; then
+            (
+              cd frontend
+              if [ -f package-lock.json ]; then npm ci --prefer-offline --no-audit --no-fund; fi
+              npm run build
+            )
+          elif [ -f scripts/check-syntax.mjs ]; then
+            node scripts/check-syntax.mjs
+          fi
+
+      - name: Verify Public SEO & LLM Discovery Artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          SITE_DIR=""
+          for candidate in frontend/dist frontend/build frontend/public frontend web/dist web public; do
+            if [ -f "${candidate}/index.html" ]; then
+              SITE_DIR="${candidate}"
+              break
+            fi
+          done
+          if [ -n "${SITE_DIR}" ]; then
+            for required in robots.txt sitemap.xml llms.txt; do
+              if [ ! -s "${SITE_DIR}/${required}" ]; then
+                echo "::error::Missing or empty required SEO/LLM file: ${SITE_DIR}/${required}"
+                exit 1
+              fi
+            done
+          fi
+
+  terraform-checks:
+    name: Terraform Format & Validate
+    needs: changes
+    if: needs.changes.outputs.infra == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Resolve Terraform Directory
+        id: tfdir
+        run: |
+          DIR=$([ -d infra ] && echo "infra" || echo "terraform")
+          echo "dir=${DIR}" >> "$GITHUB_OUTPUT"
+      - name: Check Terraform Formatting
+        working-directory: ${{ steps.tfdir.outputs.dir }}
+        run: terraform fmt -check -recursive
+      - name: Cache Terraform Provider Binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tf-plugins-${{ runner.os }}-${{ env.TERRAFORM_VERSION }}-${{ hashFiles('infra/versions.tf', 'terraform/versions.tf') }}
+          restore-keys: |
+            tf-plugins-${{ runner.os }}-${{ env.TERRAFORM_VERSION }}-
+      - name: Validate Terraform Configuration
+        working-directory: ${{ steps.tfdir.outputs.dir }}
+        run: |
+          mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+          terraform init -backend=false -input=false
+          terraform validate
+
+  ci-status:
+    name: CI Status
+    needs: [changes, backend-tests, frontend-checks, terraform-checks]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Summarize & Verify CI Results
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "### CI Summary"
+            echo ""
+            echo "| Component | Result |"
+            echo "| :--- | :--- |"
+            echo "| Backend | \`${{ needs.backend-tests.result }}\` |"
+            echo "| Frontend | \`${{ needs.frontend-checks.result }}\` |"
+            echo "| Infra (Terraform) | \`${{ needs.terraform-checks.result }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for result in \
+            "${{ needs.changes.result }}" \
+            "${{ needs.backend-tests.result }}" \
+            "${{ needs.frontend-checks.result }}" \
+            "${{ needs.terraform-checks.result }}"; do
+            if [ "${result}" != "success" ] && [ "${result}" != "skipped" ]; then
+              echo "CI failed: job result was '${result}'"
+              exit 1
+            fi
+          done
